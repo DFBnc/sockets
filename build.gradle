@@ -1,14 +1,29 @@
 plugins {
-  id 'java'
-  id 'idea'
-  id 'maven'
-  id 'maven-publish'
+    id 'java-library'
+    id 'idea'
+    id 'maven-publish'
 }
 
 group = 'com.dfbnc'
+version = gitVersion()
 
-sourceCompatibility = 1.8
-targetCompatibility = 1.8
+// Snapshot builds are anything that isn't exactly on a tag, e.g. 0.3.6-12-g3a3f84c
+def gitVersion() {
+    def describe = providers.exec {
+        commandLine 'git', "--git-dir=${file('.git').absolutePath}", 'describe', '--tags'
+        ignoreExitValue = true
+    }.standardOutput.asText.get().trim()
+
+    if (describe.isEmpty()) {
+        return 'Unknown'
+    }
+    return describe.matches(/(?i).*-[0-9]+-g[0-9a-f]+$/) ? "${describe}-SNAPSHOT".toString() : describe
+}
+
+tasks.withType(JavaCompile).configureEach {
+    // Gradle itself needs a newer JDK, but the library still targets Java 8.
+    options.release = 8
+}
 
 sourceSets {
     main.java.srcDirs = ['src']
@@ -18,32 +33,25 @@ sourceSets {
 repositories {
     mavenCentral()
     maven {
-        url  "https://maven.shanemcc.net/releases"
+        url = 'https://maven.shanemcc.net/releases'
     }
 }
 
 dependencies {
-    compile group: 'uk.org.dataforce.libs', name: 'logger', version: '0.4.1'
-    compile group: 'org.bouncycastle', name: 'bcprov-jdk15on', version: '1.70'
-    compile group: 'org.bouncycastle', name:  'bcpkix-jdk15on', version: '1.70'
+    api 'uk.org.dataforce.libs:logger:0.4.1'
+    api 'org.bouncycastle:bcprov-jdk15on:1.70'
+    api 'org.bouncycastle:bcpkix-jdk15on:1.70'
 }
 
-jar {
-    outputs.file "dist/dfbnc-sockets.jar"
+def dist = tasks.register('dist', Copy) {
+    description = 'Copies the jar to dist/ under a version-less name.'
+    from tasks.named('jar')
+    into 'dist'
+    rename { 'dfbnc-sockets.jar' }
+}
 
-    manifest { }
-
-    doLast {
-        copy {
-            from jar.archivePath
-            into "dist/"
-            rename ".*", "dfbnc-sockets.jar"
-        }
-    }
+tasks.named('jar') {
+    finalizedBy dist
 }
 
 apply from: 'gradle/publishing.gradle'
-
-task wrapper(type: Wrapper) {
-    gradleVersion = '3.3'
-}
