@@ -46,10 +46,18 @@ import uk.org.dataforce.libs.logger.Logger;
  * This defines a basic SocketWrapper
  */
 public abstract class SocketWrapper {
+    /**
+     * Longest line that we will accept, in bytes. This is far more than IRC
+     * needs, it just stops a client from using up all of our memory.
+     */
+    static final int MAX_LINE_LENGTH = 65536;
+
     /** Used to hold incoming data. */
     private ByteBuffer buffer = ByteBuffer.allocateDirect(1024);
     /** Used to process incoming data. */
     private ByteBuffer lineBuffer = ByteBuffer.allocate(1024);
+    /** Are we ignoring the rest of the current line because it is too long? */
+    private boolean discardingLine = false;
 
     /** Lines to be sent to the user go into this buffer. */
     protected final OutputBuffer outbuffer = new OutputBuffer();
@@ -446,7 +454,9 @@ public abstract class SocketWrapper {
                 byte b;
                 for (int i = 0; i < buffer.limit(); ++i) {
                     b = buffer.get();
-                    if (b == '\n') {
+                    if (discardingLine) {
+                        discardingLine = (b != '\n');
+                    } else if (b == '\n') {
                         ((Buffer) lineBuffer).flip();
                         try {
                             myOwner.processLine(getCharBuffer(lineBuffer).toString());
@@ -459,11 +469,34 @@ public abstract class SocketWrapper {
                         }
                         lineBuffer = ByteBuffer.allocate(1024);
                     } else if (b != '\r') {
-                        lineBuffer.put(b);
+                        addToLine(b);
                     }
                 }
             }
         } while (numBytesRead != 0);
+    }
+
+    /**
+     * Add a byte to the current line, making more space for it if needed. If
+     * the line gets too long then all of it is discarded.
+     *
+     * @param b Byte to add
+     */
+    private void addToLine(final byte b) {
+        if (lineBuffer.position() >= MAX_LINE_LENGTH) {
+            Logger.warning("Discarding line longer than " + MAX_LINE_LENGTH + " bytes.");
+            lineBuffer = ByteBuffer.allocate(1024);
+            discardingLine = true;
+            return;
+        }
+
+        if (!lineBuffer.hasRemaining()) {
+            final ByteBuffer larger = ByteBuffer.allocate(lineBuffer.capacity() * 2);
+            ((Buffer) lineBuffer).flip();
+            larger.put(lineBuffer);
+            lineBuffer = larger;
+        }
+        lineBuffer.put(b);
     }
 
     /**
