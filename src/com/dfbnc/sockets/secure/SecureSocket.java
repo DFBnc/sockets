@@ -62,6 +62,11 @@ public class SecureSocket extends SocketWrapper {
     }
 
     @Override
+    protected boolean hasBufferedInput() {
+        return myByteChannel != null && ((SSLByteChannel)myByteChannel).hasBufferedInput();
+    }
+
+    @Override
     public boolean handleIOException(final IOException ioe) {
         if (ioe instanceof SSLException) {
             if (ioe.getMessage().contains("plaintext connection?")) {

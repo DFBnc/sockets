@@ -41,6 +41,14 @@ dependencies {
     api 'uk.org.dataforce.libs:logger:0.4.1'
     api 'org.bouncycastle:bcprov-jdk15on:1.70'
     api 'org.bouncycastle:bcpkix-jdk15on:1.70'
+
+    // JUnit 5 is the last major version that supports Java 8.
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.14.1'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+tasks.named('test') {
+    useJUnitPlatform()
 }
 
 def dist = tasks.register('dist', Copy) {

@@ -10,6 +10,10 @@
  *    been closed when reading, rather than just sitting in a loop forever.
  *  - Fix 100% CPU during long or repeated unwrap() calls;
  *  - Fix a possible infinite loop in sslloop();
+ *  - read() no longer leaves complete records waiting in our own buffer, where
+ *    a selector can't see them;
+ *  - read() copes with more data than fits in the buffer it is given;
+ *  - Data received just before the channel was closed is no longer lost.
  *
  * In cases where "Public Domain" is not acceptable (either legally or by way of
  * local policy) or where such a license could expose the author(s) to extra
@@ -74,6 +78,9 @@ public class SSLByteChannel implements ByteChannel {
     /** Prevents trying to close twice. */
     private boolean socketOpen = true;
 
+    /** Has the raw channel run out of data to read? */
+    private boolean endOfStream = false;
+
     /** Handshake Completed Listeners. */
     final List<HandshakeCompletedListener> hcls = new ArrayList<>();
 
@@ -112,6 +119,8 @@ public class SSLByteChannel implements ByteChannel {
                 myChannel.close();
             } finally {
                 socketOpen = false;
+                // Nobody wants the rest of the data if we are the ones closing.
+                ((Buffer) inAppData).clear();
             }
         }
     }
@@ -143,36 +152,63 @@ public class SSLByteChannel implements ByteChannel {
     /**
      * Read bytes from the socket into the given buffer.
      *
+     * This returns as soon as it has some data, so there may be more waiting in
+     * our own buffers. A selector will not know about that, so callers need to
+     * keep reading until this returns 0 (with space left in the buffer) or -1.
+     *
      * @param buffer Buffer to read bytes into
      * @return Number of bytes read, or -1 if the socket was closed.
      * @throws IOException If there was a problem reading from the ByteChannel
      */
     @Override
     public int read(final ByteBuffer buffer) throws IOException {
-        // Try and get the data.
-        if (isOpen()) {
+        // Try and get some data, if we don't still have some from last time.
+        // Not every record contains data for us, so keep going until we either
+        // get some or run out of complete records. Closing and errors only
+        // ever happen here when there is no data left to return.
+        while (isOpen() && inAppData.position() == 0) {
             try {
                 final SSLEngineResult r = sslLoop(unwrap());
+                if (r.getStatus() != SSLEngineResult.Status.OK) {
+                    if (endOfStream && inAppData.position() == 0) {
+                        close();
+                    }
+                    break;
+                }
             } catch (final ClosedChannelException e) {
                 close();
             }
         }
 
-        // Add the data to the buffer
+        // Add as much of the data as will fit to the buffer
         ((Buffer) inAppData).flip();
-        int posBefore = buffer.position();
+        final int count = Math.min(buffer.remaining(), inAppData.remaining());
+        final int limit = inAppData.limit();
+        ((Buffer) inAppData).limit(count);
         buffer.put(inAppData);
-        int posAfter = buffer.position();
+        ((Buffer) inAppData).limit(limit);
         inAppData.compact();
 
         // Return status
-        if (posAfter - posBefore > 0) {
-            return posAfter - posBefore;
-        } else if (isOpen()) {
+        if (count > 0) {
+            return count;
+        } else if (isOpen() || inAppData.position() > 0) {
             return 0;
         } else {
             return -1;
         }
+    }
+
+    /**
+     * Do we have any input that has been taken from the raw channel, but not
+     * returned by read() yet? As well as read(), write() can cause this, as it
+     * will continue an unfinished handshake.
+     *
+     * @return True if there is input waiting. This may only be part of a
+     *         record, in which case read() will still return 0.
+     */
+    public boolean hasBufferedInput() {
+        return inAppData.position() > 0 || inNetData.position() > 0;
     }
 
     /**
@@ -222,15 +258,20 @@ public class SSLByteChannel implements ByteChannel {
      * @throws SSLException If there was a problem processing the SSL Stream
      */
     private WrapResult unwrap() throws IOException, SSLException {
-        // Read in as much data as we can
-        int count;
+        // Read in as much data as we can. If the channel has been closed then
+        // there may still be complete records to unwrap, so leave it to read()
+        // to deal with that when it runs out.
         int total = 0;
-        do {
-            count = myChannel.read(inNetData);
-            total += count;
-        } while (count > 0);
-
-        if (count < 0) { throw new ClosedChannelException(); }
+        while (!endOfStream) {
+            final int count = myChannel.read(inNetData);
+            if (count < 0) {
+                endOfStream = true;
+            } else if (count == 0) {
+                break;
+            } else {
+                total += count;
+            }
+        }
 
         // Unwrap it into the buffer
         ((Buffer) inNetData).flip();

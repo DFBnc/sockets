@@ -258,6 +258,16 @@ public abstract class SocketWrapper {
     }
 
     /**
+     * Has any input been taken from the underlying socket, but not returned by
+     * read() yet?
+     *
+     * @return True if read() should be called without waiting for the selector.
+     */
+    protected boolean hasBufferedInput() {
+        return false;
+    }
+
+    /**
      * Get the remote SocketAddress for this socket
      *
      * @return Remote SocketAddress for this socket
@@ -382,42 +392,7 @@ public abstract class SocketWrapper {
         }
 
         if (selKey.isValid() && selKey.isReadable()) {
-            int numBytesRead;
-            do {
-                ((Buffer) buffer).clear();
-                numBytesRead = read(buffer);
-                if (numBytesRead == -1) {
-                    if (selKey.isValid()) {
-                        selKey.interestOps(0);
-                        selKey.cancel();
-                    }
-                    Logger.info("Socket got closed.");
-                    myOwner.closeSocket("EOF from client.");
-                    break;
-                } else if (numBytesRead != 0) {
-                    ((Buffer) buffer).flip();
-
-                    byte b;
-                    for (int i = 0; i < buffer.limit(); ++i) {
-                        b = buffer.get();
-                        if (b == '\n') {
-                            ((Buffer) lineBuffer).flip();
-                            try {
-                                myOwner.processLine(getCharBuffer(lineBuffer).toString());
-                            } catch (final Exception ex) {
-                                Logger.error("Unexpected exception during processLine");
-
-                                final StringWriter writer = new StringWriter();
-                                ex.printStackTrace(new PrintWriter(writer));
-                                Logger.error("\tStack trace: " + writer.getBuffer());
-                            }
-                            lineBuffer = ByteBuffer.allocate(1024);
-                        } else if (b != '\r') {
-                            lineBuffer.put(b);
-                        }
-                    }
-                }
-            } while (numBytesRead != 0);
+            readLines(selKey);
         } else if (selKey.isValid() && selKey.isWritable()) {
             try {
                 final boolean wroteData = writeBuffer();
@@ -436,7 +411,59 @@ public abstract class SocketWrapper {
                 Logger.info("Socket has been closed.");
                 myOwner.closeSocket("IOException on socket: " + ioe);
             }
+
+            // The selector won't tell us about input that has already been
+            // taken from the socket.
+            if (selKey.isValid() && hasBufferedInput()) {
+                readLines(selKey);
+            }
         }
+    }
+
+    /**
+     * Read everything that is currently available from the socket, and process
+     * any complete lines.
+     *
+     * @param selKey SelectionKey from socket selector
+     * @throws IOException If there is a problem reading from the socket
+     */
+    private void readLines(final SelectionKey selKey) throws IOException {
+        int numBytesRead;
+        do {
+            ((Buffer) buffer).clear();
+            numBytesRead = read(buffer);
+            if (numBytesRead == -1) {
+                if (selKey.isValid()) {
+                    selKey.interestOps(0);
+                    selKey.cancel();
+                }
+                Logger.info("Socket got closed.");
+                myOwner.closeSocket("EOF from client.");
+                break;
+            } else if (numBytesRead != 0) {
+                ((Buffer) buffer).flip();
+
+                byte b;
+                for (int i = 0; i < buffer.limit(); ++i) {
+                    b = buffer.get();
+                    if (b == '\n') {
+                        ((Buffer) lineBuffer).flip();
+                        try {
+                            myOwner.processLine(getCharBuffer(lineBuffer).toString());
+                        } catch (final Exception ex) {
+                            Logger.error("Unexpected exception during processLine");
+
+                            final StringWriter writer = new StringWriter();
+                            ex.printStackTrace(new PrintWriter(writer));
+                            Logger.error("\tStack trace: " + writer.getBuffer());
+                        }
+                        lineBuffer = ByteBuffer.allocate(1024);
+                    } else if (b != '\r') {
+                        lineBuffer.put(b);
+                    }
+                }
+            }
+        } while (numBytesRead != 0);
     }
 
     /**
