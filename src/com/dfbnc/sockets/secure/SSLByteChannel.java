@@ -13,7 +13,8 @@
  *  - read() no longer leaves complete records waiting in our own buffer, where
  *    a selector can't see them;
  *  - read() copes with more data than fits in the buffer it is given;
- *  - Data received just before the channel was closed is no longer lost.
+ *  - Data received just before the channel was closed is no longer lost;
+ *  - Data written during the handshake is now sent as soon as it completes.
  *
  * In cases where "Public Domain" is not acceptable (either legally or by way of
  * local policy) or where such a license could expose the author(s) to extra
@@ -169,6 +170,15 @@ public class SSLByteChannel implements ByteChannel {
         while (isOpen() && inAppData.position() == 0) {
             try {
                 final SSLEngineResult r = sslLoop(unwrap());
+
+                // write() accepts data during the handshake, but can't send it.
+                // Nothing will call it again just for that, so if we have now
+                // completed the handshake then we need to send it.
+                if (isOpen() && outAppData.position() > 0
+                        && myEngine.getHandshakeStatus() == HandshakeStatus.NOT_HANDSHAKING) {
+                    flush();
+                }
+
                 if (r.getStatus() != SSLEngineResult.Status.OK) {
                     if (endOfStream && inAppData.position() == 0) {
                         close();
@@ -234,12 +244,7 @@ public class SSLByteChannel implements ByteChannel {
 
         if (isOpen()) {
             try {
-                while(true) {
-                    final SSLEngineResult r = sslLoop(wrap());
-                    if (r.bytesConsumed() == 0 && r.bytesProduced() == 0) {
-                        break;
-                    }
-                }
+                flush();
             } catch (SSLException se) {
                 throw new IOException("Problem with SSL: "+se.getMessage(), se);
             } catch(ClosedChannelException e) {
@@ -248,6 +253,22 @@ public class SSLByteChannel implements ByteChannel {
         }
 
         return posAfter - posBefore;
+    }
+
+    /**
+     * Send as much of outAppData as we can. During a handshake this will do as
+     * much of the handshake as is possible, and may not send any of the data.
+     *
+     * @throws IOException If there is a problem with the socket
+     * @throws SSLException If there was a problem processing the SSL Stream
+     */
+    private void flush() throws IOException, SSLException {
+        while (true) {
+            final SSLEngineResult r = sslLoop(wrap());
+            if (r.bytesConsumed() == 0 && r.bytesProduced() == 0) {
+                break;
+            }
+        }
     }
 
     /**

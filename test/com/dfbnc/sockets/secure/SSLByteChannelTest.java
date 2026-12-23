@@ -157,6 +157,22 @@ class SSLByteChannelTest {
         assertEquals(1, handshakes);
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {TLS12, TLS13})
+    void sendsDataWrittenDuringHandshake(final String protocol) throws Exception {
+        startHandshake(protocol);
+        // More than fits in one record, but not more than write() accepts.
+        final String text = repeat('a', 16500) + "\r\n";
+        assertEquals(text.length(), server.write(ByteBuffer.wrap(text.getBytes(StandardCharsets.UTF_8))));
+
+        network.receive(continueHandshake());
+        assertEquals("", readAll());
+        client.handle(network.takeSent());
+
+        assertEquals(text, client.getReceived());
+        assertEquals(1, handshakes);
+    }
+
     /**
      * Handshake until the client is able to send data.
      *
@@ -165,12 +181,20 @@ class SSLByteChannelTest {
      *         empty.
      */
     private byte[] handshakeUntilFinished(final String protocol) throws Exception {
+        startHandshake(protocol);
+        return continueHandshake();
+    }
+
+    private void startHandshake(final String protocol) throws Exception {
         final SSLEngine engine = TlsTestClient.getServerContext().createSSLEngine();
         engine.setUseClientMode(false);
         engine.beginHandshake();
         server = new SSLByteChannel(network, engine);
         server.addHandshakeCompletedListener(hce -> handshakes++);
         client = new TlsTestClient(protocol);
+    }
+
+    private byte[] continueHandshake() throws Exception {
         byte[] packet = client.handle(new byte[0]);
         while (!client.isHandshakeDone()) {
             network.receive(packet);
